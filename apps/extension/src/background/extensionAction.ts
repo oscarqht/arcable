@@ -1,8 +1,9 @@
 import browser from 'webextension-polyfill';
 import type { RaindropAuthState } from '@arcable/shared/types';
-import { createRaindropBookmark, uploadRaindropCover, isPanelUrl } from '@arcable/shared/utils';
+import { createRaindropBookmark, dataUrlToBlob, uploadRaindropCover, isPanelUrl } from '@arcable/shared/utils';
 import { openOptionsPageSafely } from '../utils/browser';
 import { captureTabScreenshot } from './screenshot';
+import { encodeRaindropCover } from './raindropCover';
 import { setActionBadge } from './badge';
 
 const DEFAULT_TITLE = 'Save page to Raindrop Unsorted with screenshot cover';
@@ -53,7 +54,8 @@ async function saveCurrentTab(tab: browser.Tabs.Tab, getAuth: () => Promise<Rain
       pleaseParse: { disabled: true },
     });
     bookmarkCreated = true;
-    const cover = await uploadRaindropCover(auth.accessToken, bookmark._id, screenshot);
+    const image = await encodeRaindropCover(dataUrlToBlob(screenshot));
+    const cover = await uploadRaindropCover(auth.accessToken, bookmark._id, image);
     if (!cover) throw new Error('Screenshot cover upload failed');
     status('✅', 'Saved to Unsorted with screenshot cover', '#10b981');
   } catch {
