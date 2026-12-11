@@ -10,6 +10,7 @@ import {
 } from '../libs/tldraw/tldraw-vendor.mjs';
 
 const ANNOTATION_STYLE_PREFERENCES_KEY = 'editorAnnotationStylePreferences';
+const TEXT_SCALE_KEY = 'editorTextScale';
 const CLOSE_AFTER_ACTION_KEY = 'editorCloseAfterAction';
 const DECORATION_PREFERENCES_KEY = 'editorDecorationPreferences';
 const EXPORT_IMAGE_FORMAT = 'jpeg';
@@ -720,6 +721,88 @@ function bindAnnotationStylePreferences(editor) {
     document.removeEventListener('pointerup', scheduleApplyCurrentPreference, true);
     document.removeEventListener('keydown', scheduleApplyCurrentPreference, true);
     disposeDocumentListener?.();
+  };
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is number}
+ */
+function isValidTextScale(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/**
+ * @param {any} editor
+ * @param {unknown} savedScale
+ * @param {{ dragging: boolean }} textTool
+ * @returns {() => void}
+ */
+function bindTextScalePreference(editor, savedScale, textTool) {
+  let scale = isValidTextScale(savedScale) ? savedScale : undefined;
+  /** @param {any} shape */
+  const remember = (shape) => {
+    if (shape?.type !== 'text' || !isValidTextScale(shape.props.scale) || shape.props.scale === scale) return;
+    scale = shape.props.scale;
+    void chrome.storage.local.set({ [TEXT_SCALE_KEY]: scale }).catch((error) => {
+      console.warn('[editor] Failed to save text scale:', error);
+    });
+  };
+
+  // tldraw synthesizes the canvas double-click inside its pointer-up dispatch.
+  let creationEvent = '';
+  /** @param {{ name: string, phase?: string }} event */
+  const beforeEvent = (event) => {
+    if (event.name === 'pointer_up' || (event.name === 'double_click' && event.phase === 'up')) {
+      creationEvent = 'click';
+    } else if (event.name === 'pointer_move') {
+      creationEvent = 'drag';
+    } else {
+      return;
+    }
+    queueMicrotask(() => { creationEvent = ''; });
+  };
+  editor.on('before-event', beforeEvent);
+
+  const dispose = editor.sideEffects.register({
+    shape: {
+      beforeCreate(shape, source) {
+        // Only interactive creation gets the preference. Paste, duplication and
+        // history restoration supply their own scale, even with the text tool active.
+        if (source !== 'user' || shape.type !== 'text' || scale === undefined) return shape;
+        const creatingText = textTool.dragging || (creationEvent && editor.isIn('text.pointing')) ||
+          (creationEvent === 'click' && editor.isIn('select.idle'));
+        if (!creatingText) return shape;
+        const { props } = shape;
+        // Preserve the initial on-canvas width of a drag-created text box.
+        const width = props.w * (props.scale / scale);
+        const w = !props.autoSize && isValidTextScale(width) ? width : props.w;
+        return { ...shape, props: { ...props, w, scale } };
+      },
+      afterChange(previous, shape, source) {
+        if (source === 'user' && shape.type === 'text' &&
+            (previous.props.scale !== shape.props.scale ||
+              (editor.getEditingShapeId() === shape.id && previous.props.richText !== shape.props.richText))) {
+          remember(shape);
+        }
+      },
+    },
+    instance_page_state: {
+      afterChange(previous, next, source) {
+        if (source !== 'user') return;
+        if (next.editingShapeId && next.editingShapeId !== previous.editingShapeId) {
+          remember(editor.getShape(next.editingShapeId));
+        } else if (next.selectedShapeIds !== previous.selectedShapeIds) {
+          const id = next.selectedShapeIds.findLast((id) =>
+            !previous.selectedShapeIds.includes(id) && editor.getShape(id)?.type === 'text');
+          if (id) remember(editor.getShape(id));
+        }
+      },
+    },
+  });
+  return () => {
+    dispose();
+    editor.off('before-event', beforeEvent);
   };
 }
 
@@ -1864,10 +1947,30 @@ async function saveImage() {
 }
 
 /**
- * @param {{ screenshot: ScreenshotInfo }} props
+ * @param {{ screenshot: ScreenshotInfo, savedTextScale: unknown }} props
  * @returns {any}
  */
-function ScreenshotEditorApp({ screenshot }) {
+function ScreenshotEditorApp({ screenshot, savedTextScale }) {
+  const textTool = useMemo(() => ({ dragging: false }), []);
+  const overrides = useMemo(() => ({
+    tools(_editor, tools) {
+      const text = tools.text;
+      return {
+        ...tools,
+        text: {
+          ...text,
+          onDragStart(...args) {
+            textTool.dragging = true;
+            try {
+              return text.onDragStart(...args);
+            } finally {
+              textTool.dragging = false;
+            }
+          },
+        },
+      };
+    },
+  }), [textTool]);
   const assetUrls = useMemo(() => {
     return getAssetUrls({
       baseUrl: chrome.runtime.getURL('libs/tldraw/assets'),
@@ -1878,24 +1981,27 @@ function ScreenshotEditorApp({ screenshot }) {
     (editor) => {
       editorState.editor = editor;
       insertScreenshot(editor, screenshot);
+      const disposeTextScalePreference = bindTextScalePreference(editor, savedTextScale, textTool);
       const disposeAnnotationStylePreferences = bindAnnotationStylePreferences(editor);
       const disposeScreenshotCropState = bindScreenshotCropState(editor);
       const disposeCropUndoRedo = bindScreenshotCropUndoRedo(editor);
       const disposeCropDrag = bindCropDragInteraction(editor);
       hideStatus();
       return () => {
+        disposeTextScalePreference();
         disposeAnnotationStylePreferences();
         disposeScreenshotCropState();
         disposeCropUndoRedo();
         disposeCropDrag();
       };
     },
-    [screenshot]
+    [screenshot, savedTextScale, textTool]
   );
 
   return h(Tldraw, {
     assetUrls,
     autoFocus: true,
+    overrides,
     onMount: handleMount,
   });
 }
@@ -1976,11 +2082,12 @@ async function init() {
   bindActions();
 
   try {
-    const [screenshot, annotationStylePreferences, closeAfterAction, decorationPreferences] = await Promise.all([
+    const [screenshot, annotationStylePreferences, closeAfterAction, decorationPreferences, textScaleRecord] = await Promise.all([
       loadStoredScreenshot(),
       loadAnnotationStylePreferences(),
       loadCloseAfterActionPreference(),
       loadDecorationPreferences(),
+      chrome.storage.local.get(TEXT_SCALE_KEY),
     ]);
     editorState.annotationStylePreferences = annotationStylePreferences;
     editorState.closeAfterAction = closeAfterAction;
@@ -2001,7 +2108,7 @@ async function init() {
     }
 
     const root = createRoot(mountNode);
-    root.render(h(ScreenshotEditorApp, { screenshot }));
+    root.render(h(ScreenshotEditorApp, { screenshot, savedTextScale: textScaleRecord[TEXT_SCALE_KEY] }));
   } catch (error) {
     console.error('[editor] Failed to initialize screenshot editor:', error);
     setStatus(error instanceof Error ? error.message : 'Failed to initialize screenshot editor.');
