@@ -33,6 +33,7 @@ import {
 } from "./runCodeRunner";
 import { initContextMenuListeners } from "./contextMenus";
 import { handleScreenshotCapture } from "./screenshot";
+import { pruneExpiredScreenshots } from "../editor/screenshotStore.js";
 import { handleCopyOperation } from "./clipboard";
 import {
   checkUserScriptsAvailable,
@@ -712,3 +713,9 @@ browser.storage.onChanged.addListener((changes, area) => {
 
 // Runs independently of Options, including MV3 worker restarts.
 createConfigurationSync(() => getStoredAuthState()).start();
+
+browser.runtime.onStartup?.addListener(() => {
+  void pruneExpiredScreenshots().catch((error) => {
+    console.warn("[screenshot] Failed to clear expired screenshots:", error);
+  });
+});

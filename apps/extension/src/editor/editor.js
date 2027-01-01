@@ -8,6 +8,7 @@ import {
   useCallback,
   useMemo,
 } from '../libs/tldraw/tldraw-vendor.mjs';
+import { readScreenshot } from './screenshotStore.js';
 
 const ANNOTATION_STYLE_PREFERENCES_KEY = 'editorAnnotationStylePreferences';
 const TEXT_SCALE_KEY = 'editorTextScale';
@@ -222,14 +223,29 @@ function loadScreenshotInfo(dataUrl) {
  * @returns {Promise<ScreenshotInfo>}
  */
 async function loadStoredScreenshot() {
-  const result = await chrome.storage.local.get('editorScreenshot');
-  const dataUrl = typeof result.editorScreenshot === 'string' ? result.editorScreenshot : '';
-
-  if (!dataUrl) {
-    throw new Error('No screenshot found. Take a screenshot again.');
+  const id = new URLSearchParams(location.search).get('screenshot');
+  if (id !== null) {
+    const blob = await readScreenshot(id);
+    if (blob) {
+      // Keep the existing tldraw asset/export path; base64 is only in memory.
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+      return loadScreenshotInfo(dataUrl);
+    }
+  } else {
+    // A pre-upgrade editor tab has no screenshot ID.
+    const { editorScreenshot } = await chrome.storage.local.get('editorScreenshot');
+    if (typeof editorScreenshot === 'string' && editorScreenshot) {
+      const screenshot = await loadScreenshotInfo(editorScreenshot);
+      await chrome.storage.local.remove('editorScreenshot').catch(() => {});
+      return screenshot;
+    }
   }
-
-  return loadScreenshotInfo(dataUrl);
+  throw new Error('No screenshot found. Take a screenshot again.');
 }
 
 /**
