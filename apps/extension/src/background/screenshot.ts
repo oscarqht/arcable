@@ -1,4 +1,6 @@
 import browser from 'webextension-polyfill';
+import { removeScreenshot, saveScreenshot } from '../editor/screenshotStore.js';
+import { setActionBadge } from './badge';
 
 /**
  * Screenshot management for Arcable extension.
@@ -12,10 +14,6 @@ const CAPTURE_RATE_LIMIT_INITIAL_BACKOFF_MS = 500;
 const MAX_CANVAS_DIMENSION_PX = 32000;
 const MAX_CANVAS_AREA_PX = 250_000_000;
 const HIDDEN_MARKER_ATTR = 'data-arcable-fph-hidden';
-
-import { setActionBadge } from './badge';
-
-export const EDITOR_SCREENSHOT_STORAGE_KEY = 'editorScreenshot';
 
 /**
  * Capture a screenshot of the visible area of the specified tab.
@@ -185,22 +183,6 @@ async function captureViewportWithRateLimit(
 }
 
 /**
- * Convert Blob to Base64 data URL.
- */
-async function blobToDataUrl(blob: Blob): Promise<string> {
-  const buffer = await blob.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 8192;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode.apply(null, chunk as any);
-  }
-  const base64 = btoa(binary);
-  return `data:${blob.type || 'image/png'};base64,${base64}`;
-}
-
-/**
  * Compute the list of vertical scroll positions needed to tile full height.
  */
 function computeTilePositions(scrollHeight: number, viewportHeight: number, devicePixelRatio: number): number[] {
@@ -230,7 +212,7 @@ function computeTilePositions(scrollHeight: number, viewportHeight: number, devi
 export async function captureFullPageScreenshot(
   tabId: number,
   onProgress?: (current: number, total: number) => void
-): Promise<string | null> {
+): Promise<Blob> {
   const tab = await browser.tabs.get(tabId);
   const windowId = tab.windowId;
   if (windowId === undefined) {
@@ -303,8 +285,7 @@ export async function captureFullPageScreenshot(
     }
   }
 
-  const finalBlob = await canvas.convertToBlob({ type: 'image/png' });
-  return await blobToDataUrl(finalBlob);
+  return canvas.convertToBlob({ type: 'image/png' });
 }
 
 /**
@@ -313,26 +294,38 @@ export async function captureFullPageScreenshot(
  */
 export async function handleScreenshotCapture(tabId: number, mode: 'viewport' | 'fullpage' = 'viewport'): Promise<boolean> {
   try {
-    let dataUrl: string | null = null;
+    let blob: Blob | null = null;
 
     if (mode === 'fullpage') {
       setActionBadge('⏳', '#f59e0b', 0);
-      dataUrl = await captureFullPageScreenshot(tabId, (current, total) => {
+      blob = await captureFullPageScreenshot(tabId, (current, total) => {
         setActionBadge(`${Math.round((current / total) * 100)}%`, '#3b82f6', 0);
       });
       setActionBadge('✓', '#10b981', 1500);
     } else {
       setActionBadge('📸', '#3b82f6', 1500);
-      dataUrl = await captureTabScreenshot(tabId);
+      const dataUrl = await captureTabScreenshot(tabId);
+      if (dataUrl) blob = await (await fetch(dataUrl)).blob();
     }
 
-    if (!dataUrl) {
+    if (!blob) {
       setActionBadge('❌', '#ef4444', 2000);
       return false;
     }
 
-    await browser.storage.local.set({ [EDITOR_SCREENSHOT_STORAGE_KEY]: dataUrl });
-    await browser.tabs.create({ url: 'editor/index.html' });
+    const id = await saveScreenshot(blob);
+    try {
+      await browser.tabs.create({ url: `editor/index.html?screenshot=${encodeURIComponent(id)}` });
+    } catch (error) {
+      await removeScreenshot(id).catch((cleanupError) => {
+        console.warn('[screenshot] Failed to discard screenshot:', cleanupError);
+      });
+      throw error;
+    }
+    // Only remove the obsolete payload, never other local settings.
+    await browser.storage.local.remove('editorScreenshot').catch((error) => {
+      console.warn('[screenshot] Failed to remove legacy screenshot:', error);
+    });
     return true;
   } catch (error) {
     console.warn('[screenshot] Capture failed:', error);

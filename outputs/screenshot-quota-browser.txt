@@ -1,0 +1,21 @@
+[browser] visual ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version) accelerated
+Baseline · 159.0.8154.6 · renderer: ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version) { quota: 10485760, used: 10485262 }
+{
+  response: { success: false },
+  pngBytes: 13340,
+  oldWriteBytes: 17828,
+  captureApiError: null
+}
+Background warning: [screenshot] Capture failed: Error: Resource::kQuotaBytes quota exceeded
+[browser] visual ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version) accelerated
+Fixed · 159.0.8154.6 · renderer: ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version) { quota: 10485760, used: 10485262 }
+{
+  response: { success: true },
+  pngBytes: 13340,
+  oldWriteBytes: 17828,
+  captureApiError: null
+}
+Quota pressure: exact PNG decoded and visible 960 600 [ [ 22, 72, 119, 255 ], [ 22, 72, 119, 255 ] ]
+Successive viewport captures: distinct IDs and PNGs; older URL still loads its own PNG; legacy key removed, preference retained.
+Full page: visible PNG with all three bands 960 1500 [ [ 163, 64, 33, 255 ], [ 45, 110, 57, 255 ], [ 129, 59, 102, 255 ] ]
+Expired ID rejected and pruned; failed editor opening discarded only its own handoff.
